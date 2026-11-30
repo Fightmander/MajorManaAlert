@@ -10,6 +10,8 @@ on:
   push:
     tags:
       - "v*"
+  # Manual run from the Actions tab: builds the zip but uploads nothing
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -21,8 +23,10 @@ jobs:
       CF_API_KEY: ${{ secrets.CF_API_KEY }}
       GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - uses: BigWigsMods/packager@v2
+        with:
+          args: ${{ github.event_name == 'workflow_dispatch' && '-d' || '' }}
