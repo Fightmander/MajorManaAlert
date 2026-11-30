@@ -50,6 +50,19 @@ possible without wasting any**.
   sound only plays out of combat and the "Missing X mana" line is replaced
   by the item count.
 
+## Releasing
+
+Pushing a version tag builds the zip with the
+[BigWigs packager](https://github.com/BigWigsMods/packager) and uploads it to
+CurseForge and GitHub Releases:
+
+```
+git tag v1.5
+git push origin v1.5
+```
+
+Bump `## Version:` in the .toc and add a `CHANGELOG.md` entry first.
+
 ## License
 
 MIT, see `LICENSE`.

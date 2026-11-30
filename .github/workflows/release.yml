@@ -1,0 +1,28 @@
+# Builds the addon zip and uploads it to CurseForge and GitHub Releases
+# whenever a version tag (like v1.5) is pushed.
+#
+# Needs the repository secret CF_API_KEY (a CurseForge API token) and
+# "## X-Curse-Project-ID: <id>" in MajorManaAlert.toc.
+
+name: Package and release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: BigWigsMods/packager@v2
