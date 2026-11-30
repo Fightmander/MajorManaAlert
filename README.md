@@ -8,6 +8,8 @@ possible without wasting any**.
 
 - Alerts for mana potions, mana gems (mages) and Demonic/Dark Runes, each
   tracked separately because each has its own cooldown.
+- Class mana cooldowns: Evocation (mage), Innervate (druid), Mana Tide Totem
+  (shaman) and Life Tap (warlock), shown only on the class that has them.
 - Pick a specific item per type, or let **Auto** use the best one in your bags.
 - Three alert modes per type:
   - **Never waste (max roll)**: alerts only when even the highest roll fits.
@@ -43,6 +45,13 @@ possible without wasting any**.
 | Gem | Mana Agate | 375-425 |
 | Rune | Demonic Rune | 900-1500 |
 | Rune | Dark Rune | 900-1500 |
+
+| Class | Cooldown | Alerts when you're missing |
+| --- | --- | --- |
+| Mage | Evocation | 60% of your mana |
+| Druid | Innervate | about 20s of 5x regen (estimated from your regen) |
+| Shaman | Mana Tide Totem | all 4 ticks (680 / 920 / 1160 by rank) |
+| Warlock | Life Tap | one tap (30-424 by rank) |
 
 ## Known limitations
 

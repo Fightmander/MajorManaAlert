@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5
+- New: class mana cooldowns, shown only on the class that has them.
+  - Mage: Evocation (alerts when you're missing 60% of your mana).
+  - Druid: Innervate on yourself (alerts when ~20s of boosted regen fits).
+  - Shaman: Mana Tide Totem (alerts when all 4 ticks fit).
+  - Warlock: Life Tap (alerts when one tap fits; optionally only above 50% health).
+- Cooldown timers show minutes for long cooldowns (e.g. "ready in 7m 32s").
+- If the game hides a cooldown during combat, the addon tracks it itself
+  from when you last used that item or spell.
+- Settings only list the types your character can use.
+
 ## 1.4.1
 - Releases are now published to CurseForge automatically. No gameplay changes.
 

@@ -7,14 +7,17 @@
 
 local ADDON_NAME = "MajorManaAlert"
 
+local InnervateEstimate -- defined further down
+
 ------------------------------------------------------------------------
 -- Item data. min/max = mana restored. Edit here if your server differs.
 -- Items are listed best first; "Auto" picks the first one in your bags.
+-- cooldown = seconds, used to track it ourselves if the game hides it.
 ------------------------------------------------------------------------
 
 local CATEGORIES = {
     {
-        key = "potion", label = "Mana Potions", color = { 0.3, 0.6, 1 },
+        key = "potion", label = "Mana Potions", color = { 0.3, 0.6, 1 }, cooldown = 120,
         items = {
             { id = 13444, name = "Major Mana Potion",    min = 1350, max = 2250 },
             { id = 13443, name = "Superior Mana Potion", min = 900,  max = 1500 },
@@ -25,7 +28,7 @@ local CATEGORIES = {
         },
     },
     {
-        key = "gem", label = "Mana Gems", color = { 0.4, 1, 0.6 }, class = "MAGE",
+        key = "gem", label = "Mana Gems", color = { 0.4, 1, 0.6 }, class = "MAGE", cooldown = 120,
         items = {
             { id = 8008, name = "Mana Ruby",    min = 1000, max = 1200 },
             { id = 8007, name = "Mana Citrine", min = 775,  max = 925 },
@@ -34,17 +37,52 @@ local CATEGORIES = {
         },
     },
     {
-        key = "rune", label = "Demonic / Dark Runes", color = { 0.8, 0.5, 1 },
+        key = "rune", label = "Demonic / Dark Runes", color = { 0.8, 0.5, 1 }, cooldown = 120,
         items = {
             { id = 12662, name = "Demonic Rune", min = 900, max = 1500, hpCost = 1000 },
             { id = 20520, name = "Dark Rune",    min = 900, max = 1500, hpCost = 1000 },
         },
     },
+
+    -- Class cooldowns. ranks are listed best first; the highest rank you
+    -- know is used. mana = mana restored, or amount(maxMana) computes it.
+    {
+        key = "evocation", label = "Evocation", color = { 0.55, 0.75, 1 }, class = "MAGE",
+        cooldown = 480,
+        ranks = { { id = 12051 } },
+        amount = function(maxMana) return maxMana * 0.60 end, -- 15% every 2s for 8s
+        info = "Alerts when you're missing 60% of your mana.",
+    },
+    {
+        key = "innervate", label = "Innervate", color = { 0.4, 0.9, 0.9 }, class = "DRUID",
+        cooldown = 360,
+        ranks = { { id = 29166 } },
+        amount = function() return InnervateEstimate() end,
+        info = "Alerts when you're missing about 20s of boosted regen (estimate).",
+    },
+    {
+        key = "manatide", label = "Mana Tide Totem", color = { 0.3, 0.8, 1 }, class = "SHAMAN",
+        cooldown = 300,
+        ranks = { -- 4 ticks over 12s
+            { id = 17359, mana = 1160 }, { id = 17354, mana = 920 }, { id = 16190, mana = 680 },
+        },
+        info = "Alerts when you're missing all 4 ticks of the totem.",
+    },
+    {
+        key = "lifetap", label = "Life Tap", color = { 0.9, 0.4, 0.9 }, class = "WARLOCK",
+        cooldown = 0, hpMinPct = 0.5,
+        ranks = {
+            { id = 11689, mana = 424 }, { id = 11688, mana = 310 }, { id = 11687, mana = 220 },
+            { id = 1456, mana = 140 }, { id = 1455, mana = 75 }, { id = 1454, mana = 30 },
+        },
+        info = "Alerts when one Life Tap fits in your missing mana.",
+    },
 }
 
-local ITEM_BY_ID = {}
+local ITEM_BY_ID, CAT_BY_SPELL = {}, {}
 for _, cat in ipairs(CATEGORIES) do
-    for _, it in ipairs(cat.items) do ITEM_BY_ID[it.id] = it end
+    for _, it in ipairs(cat.items or {}) do ITEM_BY_ID[it.id] = it end
+    for _, r in ipairs(cat.ranks or {}) do CAT_BY_SPELL[r.id] = cat end
 end
 
 local MODES = {
@@ -117,12 +155,89 @@ local function ItemIcon(id, fallback)
     return fallback or "Interface\\Icons\\INV_Misc_QuestionMark"
 end
 
+local function SpellIcon(id)
+    local icon
+    if C_Spell and C_Spell.GetSpellTexture then icon = C_Spell.GetSpellTexture(id) end
+    if not icon and GetSpellTexture then icon = GetSpellTexture(id) end
+    return icon or "Interface\\Icons\\INV_Misc_QuestionMark"
+end
+
+local function KnowsSpell(id)
+    if IsPlayerSpell then return IsPlayerSpell(id) end
+    return IsSpellKnown and IsSpellKnown(id)
+end
+
+-- Highest rank of a class cooldown that you know, or nil
+local function KnownRank(cat)
+    for _, r in ipairs(cat.ranks) do
+        if KnowsSpell(r.id) then return r end
+    end
+end
+
+-- Innervate: +400% Spirit-based regen for 20s, so roughly 5x your normal
+-- regen for 20 seconds. Regen is remembered from when it was readable.
+local lastRegen
+function InnervateEstimate() -- assigns the local declared at the top
+    local base = GetManaRegen and GetManaRegen()
+    if base and not IsSecret(base) and base > 0 then lastRegen = base end
+    if not lastRegen then return nil end
+    return lastRegen * 5 * 20
+end
+
+------------------------------------------------------------------------
+-- Cooldowns. If the game hides a cooldown (secret value), fall back to
+-- our own record of when you last used that type of item or spell.
+------------------------------------------------------------------------
+
+local usedAt = {} -- [category key] = GetTime() when last used
+
+local function Readable(a, b)
+    return a ~= nil and b ~= nil and not IsSecret(a) and not IsSecret(b)
+end
+
+local function TrackedLeft(cat)
+    local t = usedAt[cat.key]
+    if t and cat.cooldown and cat.cooldown > 0 then
+        local left = t + cat.cooldown - GetTime()
+        if left > 0 then return left end
+    end
+    return 0
+end
+
+-- Durations of 1.5s or less are the global cooldown, not a real one
+local function LeftFrom(start, duration)
+    if start > 0 and duration > 1.5 then
+        local left = start + duration - GetTime()
+        if left > 0 then return left end
+    end
+    return 0
+end
+
+local function SpellCooldownLeft(id, cat)
+    local start, duration
+    if C_Spell and C_Spell.GetSpellCooldown then
+        local info = C_Spell.GetSpellCooldown(id)
+        if info then start, duration = info.startTime, info.duration end
+    elseif GetSpellCooldown then
+        start, duration = GetSpellCooldown(id)
+    end
+    if not Readable(start, duration) then return TrackedLeft(cat) end
+    return LeftFrom(start, duration)
+end
+
+local function FormatTime(sec)
+    sec = math.ceil(sec)
+    if sec >= 60 then return string.format("%dm %02ds", math.floor(sec / 60), sec % 60) end
+    return sec .. "s"
+end
+
 ------------------------------------------------------------------------
 -- Bag scanning: bagItems[itemID] = { count, bag, slot, icon }
 ------------------------------------------------------------------------
 
 local bagItems = {}
 local bagsDirty = true
+local catTotals = {} -- [category key] = items of that type in bags last scan
 
 local function ScanBags()
     wipe(bagItems)
@@ -141,15 +256,24 @@ local function ScanBags()
         end
     end
     bagsDirty = false
+
+    -- One fewer potion/gem/rune than last time means you just used one
+    for _, cat in ipairs(CATEGORIES) do
+        if cat.items then
+            local total = 0
+            for _, it in ipairs(cat.items) do
+                if bagItems[it.id] then total = total + bagItems[it.id].count end
+            end
+            if catTotals[cat.key] and total < catTotals[cat.key] then usedAt[cat.key] = GetTime() end
+            catTotals[cat.key] = total
+        end
+    end
 end
 
-local function CooldownLeft(e)
+local function CooldownLeft(e, cat)
     local start, duration = SlotCooldown(e.bag, e.slot)
-    if start and start > 0 and duration and duration > 0 then
-        local left = start + duration - GetTime()
-        if left > 0 then return left end
-    end
-    return 0
+    if not Readable(start, duration) then return TrackedLeft(cat) end
+    return LeftFrom(start, duration)
 end
 
 -- The item to use for a category, based on its settings and your bags.
@@ -172,6 +296,49 @@ local function Threshold(it, mode, maxMana)
     -- Small mana pool: the item always fills you, so wait until nearly empty
     if maxMana < t then t = maxMana * 0.9 end
     return t
+end
+
+-- What to suggest for a category right now, or nil if nothing:
+--   name, icon, threshold (mana that must be missing), cd (seconds left),
+--   count (items only), hpMin / hpMinPct (health the player must stay above)
+local function Candidate(cat, cs, maxMana)
+    if cat.items then
+        local it, e = PickItem(cat, cs)
+        if not it then return nil end
+        return {
+            name = it.name, icon = ItemIcon(it.id, e.icon), verb = "Use",
+            threshold = Threshold(it, cs.mode, maxMana),
+            cd = CooldownLeft(e, cat), count = e.count, hpMin = it.hpCost,
+        }
+    end
+    local rank = KnownRank(cat)
+    if not rank then return nil end
+    local amount = (cat.amount and cat.amount(maxMana)) or rank.mana
+    if not amount or amount <= 0 then return nil end
+    if amount > maxMana * 0.9 then amount = maxMana * 0.9 end
+    return {
+        name = cat.label, icon = SpellIcon(rank.id), verb = "Cast",
+        threshold = amount, cd = SpellCooldownLeft(rank.id, cat), hpMinPct = cat.hpMinPct,
+    }
+end
+
+-- Health check for runes (absolute) and Life Tap (percentage)
+local function HealthOk(c, cs, hp, hmax)
+    if not cs.hpCheck or IsSecret(hp) or IsSecret(hmax) then return true end
+    if c.hpMin and hp <= c.hpMin then return false end
+    if c.hpMinPct and hmax > 0 and hp <= c.hpMinPct * hmax then return false end
+    return true
+end
+
+-- Same check as a fraction of max health, for when health is hidden
+local function HealthCutoff(c, cs)
+    if not cs.hpCheck then return nil end
+    if c.hpMin then
+        local hmax = UnitHealthMax("player")
+        if IsSecret(hmax) or hmax <= 0 then return nil end
+        return c.hpMin / hmax
+    end
+    return c.hpMinPct
 end
 
 ------------------------------------------------------------------------
@@ -338,24 +505,29 @@ local unlocked = false
 local testUntil = 0
 local wasReady = {}
 
+local function UseText(c) return c.verb .. " " .. c.name .. "!" end
+local function ReadyText(c) return c.name .. " ready in " .. FormatTime(c.cd) end
+
 local function ShowTest()
     if bagsDirty then ScanBags() end
+    local max = UnitPowerMax("player", 0)
+    if IsSecret(max) or not max or max <= 0 then max = 1000 end
     local n = 0
     for _, cat in ipairs(CATEGORIES) do
         local cs = db.cats[cat.key]
         if cs.enabled and CatAvailable(cat) then
-            local it, e = PickItem(cat, cs)
-            if it then
+            local c = Candidate(cat, cs, max)
+            if c then
                 n = n + 1
-                SetRow(n, ItemIcon(it.id, e.icon), "Use " .. it.name .. "!", cat.color,
-                    "Test alert - " .. e.count .. " in bags", true)
+                SetRow(n, c.icon, UseText(c), cat.color,
+                    c.count and ("Test alert - " .. c.count .. " in bags") or "Test alert", true)
             end
         end
     end
     if n == 0 then
         n = 1
-        SetRow(1, ItemIcon(13444), "No mana items in bags", { 0.6, 0.6, 0.6 },
-            "Test alert - nothing to track right now")
+        SetRow(1, ItemIcon(13444), "Nothing to track", { 0.6, 0.6, 0.6 },
+            "Test alert - no mana items in bags or mana cooldowns known")
     end
     HideRowsFrom(n + 1)
 end
@@ -390,36 +562,32 @@ end
 -- Used while mana is hidden (combat). Each row is shown, and the game makes
 -- it visible or invisible depending on your real mana and health.
 local function UpdateHidden(max)
-    if not CAN_CURVE or IsSecret(max) then WarnHidden() return 0 end
+    if not CAN_CURVE or IsSecret(max) or max <= 0 then WarnHidden() return 0 end
     local n = 0
     for _, cat in ipairs(CATEGORIES) do
         local cs = db.cats[cat.key]
         if cs.enabled and CatAvailable(cat) then
-            local it, e = PickItem(cat, cs)
-            local cd = it and CooldownLeft(e) or 0
-            if it and (cd <= 0 or db.showCooldown) then
-                local cutoff = (max - Threshold(it, cs.mode, max)) / max
+            local c = Candidate(cat, cs, max)
+            if c and (c.cd <= 0 or db.showCooldown) then
+                local cutoff = (max - c.threshold) / max
                 local ok, manaAlpha = pcall(UnitPowerPercent, "player", 0, false,
                     CachedCurve(manaCurves, cat.key, cutoff, true))
                 if not ok then WarnHidden() return n end
 
                 local hpAlpha = 1
-                if it.hpCost and cs.hpCheck and UnitHealthPercent then
-                    local hmax = UnitHealthMax("player")
-                    if not IsSecret(hmax) and hmax > 0 then
-                        local ok2, a = pcall(UnitHealthPercent, "player", false,
-                            CachedCurve(hpCurves, cat.key, it.hpCost / hmax, false))
-                        if ok2 then hpAlpha = a end
-                    end
+                local hpCut = HealthCutoff(c, cs)
+                if hpCut and UnitHealthPercent then
+                    local ok2, a = pcall(UnitHealthPercent, "player", false,
+                        CachedCurve(hpCurves, cat.key, hpCut, false))
+                    if ok2 then hpAlpha = a end
                 end
 
                 n = n + 1
-                if cd <= 0 then
-                    SetRow(n, ItemIcon(it.id, e.icon), "Use " .. it.name .. "!", cat.color,
-                        string.format("%d left", e.count), true)
+                if c.cd <= 0 then
+                    SetRow(n, c.icon, UseText(c), cat.color,
+                        c.count and string.format("%d left", c.count), true)
                 else
-                    SetRow(n, ItemIcon(it.id, e.icon),
-                        string.format("%s ready in %ds", it.name, math.ceil(cd)), { 0.6, 0.6, 0.6 })
+                    SetRow(n, c.icon, ReadyText(c), { 0.6, 0.6, 0.6 })
                 end
                 rows[n]:SetAlpha(manaAlpha)
                 rows[n].gate:SetAlpha(hpAlpha)
@@ -450,27 +618,26 @@ local function Update()
         end
         if max <= 0 then HideRowsFrom(1) return end
 
-        local hp = UnitHealth("player")
+        local hp, hmax = UnitHealth("player"), UnitHealthMax("player")
         local missing = max - cur
 
         for _, cat in ipairs(CATEGORIES) do
             local cs = db.cats[cat.key]
             local ready = false
             if cs.enabled and CatAvailable(cat) then
-                local it, e = PickItem(cat, cs)
-                if it and missing >= Threshold(it, cs.mode, max)
-                    and not (it.hpCost and cs.hpCheck and not IsSecret(hp) and hp <= it.hpCost) then
-                    local cd = CooldownLeft(e)
-                    if cd <= 0 then
+                local c = Candidate(cat, cs, max)
+                if c and missing >= c.threshold and HealthOk(c, cs, hp, hmax) then
+                    if c.cd <= 0 then
                         ready = true
                         n = n + 1
-                        SetRow(n, ItemIcon(it.id, e.icon), "Use " .. it.name .. "!", cat.color,
-                            string.format("Missing %d mana - %d left", missing, e.count), true)
+                        local sub = c.count
+                            and string.format("Missing %d mana - %d left", missing, c.count)
+                            or string.format("Missing %d mana", missing)
+                        SetRow(n, c.icon, UseText(c), cat.color, sub, true)
                     elseif db.showCooldown then
                         n = n + 1
-                        SetRow(n, ItemIcon(it.id, e.icon),
-                            string.format("%s ready in %ds", it.name, math.ceil(cd)),
-                            { 0.6, 0.6, 0.6 }, string.format("Missing %d mana", missing))
+                        SetRow(n, c.icon, ReadyText(c), { 0.6, 0.6, 0.6 },
+                            string.format("Missing %d mana", missing))
                     end
                 end
             end
@@ -671,27 +838,43 @@ local function BuildConfig()
         function() return db.flash end, function(v) db.flash = v end)
     y = y - 38
 
+    -- Only the types this character can use (e.g. Evocation for mages)
     for _, cat in ipairs(CATEGORIES) do
-        local cs = db.cats[cat.key]
-        local label = "|cffffd100" .. cat.label .. "|r"
-        if not CatAvailable(cat) then
-            label = label .. " |cff888888(mages only)|r"
+        if CatAvailable(cat) then
+            local cs = db.cats[cat.key]
+            local label = "|cffffd100" .. cat.label .. "|r"
+            if cat.ranks and not KnownRank(cat) then
+                label = label .. " |cff888888(not learned yet)|r"
+            end
+            AddCheck(f, 16, y, label,
+                function() return cs.enabled end, function(v) cs.enabled = v end)
+            y = y - 28
+            if cat.items then
+                AddCycle(f, 40, y, "Item:", function() return ItemOptions(cat) end,
+                    function() return cs.item end, function(v) cs.item = v end)
+                y = y - 26
+                AddCycle(f, 40, y, "Alert at:", function() return MODES end,
+                    function() return cs.mode end, function(v) cs.mode = v end)
+                y = y - 26
+            else
+                local info = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                info:SetPoint("TOPLEFT", f, "TOPLEFT", 42, y - 2)
+                info:SetWidth(320)
+                info:SetJustifyH("LEFT")
+                info:SetText(cat.info)
+                y = y - 22
+            end
+            if cat.key == "rune" then
+                AddCheck(f, 36, y, "Only when health is above 1000 (rune's max cost)",
+                    function() return cs.hpCheck end, function(v) cs.hpCheck = v end)
+                y = y - 26
+            elseif cat.hpMinPct then
+                AddCheck(f, 36, y, string.format("Only when health is above %d%%", cat.hpMinPct * 100),
+                    function() return cs.hpCheck end, function(v) cs.hpCheck = v end)
+                y = y - 26
+            end
+            y = y - 12
         end
-        AddCheck(f, 16, y, label,
-            function() return cs.enabled end, function(v) cs.enabled = v end)
-        y = y - 28
-        AddCycle(f, 40, y, "Item:", function() return ItemOptions(cat) end,
-            function() return cs.item end, function(v) cs.item = v end)
-        y = y - 26
-        AddCycle(f, 40, y, "Alert at:", function() return MODES end,
-            function() return cs.mode end, function(v) cs.mode = v end)
-        y = y - 26
-        if cat.key == "rune" then
-            AddCheck(f, 36, y, "Only when health is above 1000 (rune's max cost)",
-                function() return cs.hpCheck end, function(v) cs.hpCheck = v end)
-            y = y - 26
-        end
-        y = y - 12
     end
 
     local test = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
@@ -754,13 +937,26 @@ local driver = CreateFrame("Frame")
 driver:RegisterEvent("ADDON_LOADED")
 driver:RegisterEvent("BAG_UPDATE")
 driver:RegisterEvent("PLAYER_ENTERING_WORLD")
+if driver.RegisterUnitEvent then
+    driver:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+else
+    driver:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+end
 
-driver:SetScript("OnEvent", function(self, event, arg1)
+driver:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
     if event == "ADDON_LOADED" then
         if arg1 == ADDON_NAME then
             LoadSettings()
             RestorePosition()
             UpdateMinimapButton()
+        end
+        return
+    end
+    if event == "UNIT_SPELLCAST_SUCCEEDED" then
+        -- Remember when you cast a mana cooldown, in case its cooldown is hidden
+        local spellID = arg3
+        if arg1 == "player" and spellID and not IsSecret(spellID) and CAT_BY_SPELL[spellID] then
+            usedAt[CAT_BY_SPELL[spellID].key] = GetTime()
         end
         return
     end
