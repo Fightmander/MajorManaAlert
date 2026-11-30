@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.1
+- Releases are now published to CurseForge automatically. No gameplay changes.
+
 ## 1.4
 - Alerts can flash: pulse, glow border, both (default) or none.
 
