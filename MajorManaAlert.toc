@@ -4,6 +4,7 @@
 ## Author: fightmander
 ## Version: 1.4
 ## IconTexture: Interface\Icons\INV_Potion_76
+## X-Curse-Project-ID: 1843061
 ## SavedVariables: MajorManaAlertDB
 
 MajorManaAlert.lua
