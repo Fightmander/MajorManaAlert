@@ -2,7 +2,7 @@
 ## Title: Major Mana Alert
 ## Notes: Tells you when to use mana potions, mana gems and Demonic/Dark Runes without wasting mana. /mma for settings.
 ## Author: fightmander
-## Version: 1.5
+## Version: 1.5.1
 ## IconTexture: Interface\Icons\INV_Potion_76
 ## X-Curse-Project-ID: 1843061
 ## SavedVariables: MajorManaAlertDB

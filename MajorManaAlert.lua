@@ -865,7 +865,7 @@ local function BuildConfig()
                 y = y - 22
             end
             if cat.key == "rune" then
-                AddCheck(f, 36, y, "Only when health is above 1000 (rune's max cost)",
+                AddCheck(f, 36, y, "Only when health is above 1000 (max cost)",
                     function() return cs.hpCheck end, function(v) cs.hpCheck = v end)
                 y = y - 26
             elseif cat.hpMinPct then
@@ -893,7 +893,7 @@ local function BuildConfig()
     move.Refresh = function(self) self:SetText(unlocked and "Lock position" or "Move alert") end
     table.insert(refreshers, move)
 
-    f:SetSize(380, -y + 40)
+    f:SetSize(400, -y + 40)
     f:SetScript("OnShow", RefreshConfig)
     f:Hide()
     return f

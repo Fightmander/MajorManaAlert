@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.5.1
+- Fixed the rune health option text running past the edge of the settings window.
+
 ## 1.5
 - New: class mana cooldowns, shown only on the class that has them.
   - Mage: Evocation (alerts when you're missing 60% of your mana).
