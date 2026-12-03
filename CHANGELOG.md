@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2
+- If the potion/gem/rune you picked runs out, the alert now falls back to
+  the best one you still have instead of showing nothing.
+- In-combat alerts: the addon now measures how the game reports hidden mana
+  (0-1 or 0-100) instead of assuming, and remembers your max mana in case
+  the game hides that too. Either could stop the alert from showing.
+- Bag scan also covers the reagent bag and ignores hidden values.
+- New `/mma status` command: shows what the addon sees right now.
+- Diagnostics (errors, last combat check) are saved with your settings.
+
 ## 1.5.1
 - Fixed the rune health option text running past the edge of the settings window.
 

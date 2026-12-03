@@ -241,11 +241,14 @@ local catTotals = {} -- [category key] = items of that type in bags last scan
 
 local function ScanBags()
     wipe(bagItems)
-    for bag = 0, 4 do
-        for slot = 1, (NumSlots(bag) or 0) do
+    for bag = 0, 5 do -- backpack, 4 bags, and the reagent bag if the client has one
+        local slots = NumSlots(bag) or 0
+        if IsSecret(slots) then slots = 0 end
+        for slot = 1, slots do
             local id = SlotItemID(bag, slot)
-            if id and ITEM_BY_ID[id] then
+            if id and not IsSecret(id) and ITEM_BY_ID[id] then
                 local count, icon = SlotCount(bag, slot)
+                if IsSecret(count) then count = 1 end
                 local e = bagItems[id]
                 if e then
                     e.count = e.count + count
@@ -277,11 +280,11 @@ local function CooldownLeft(e, cat)
 end
 
 -- The item to use for a category, based on its settings and your bags.
+-- If the chosen item has run out, fall back to the best one you still have.
 local function PickItem(cat, cs)
     if cs.item ~= "auto" then
         local e = bagItems[cs.item]
         if e then return ITEM_BY_ID[cs.item], e end
-        return nil
     end
     for _, it in ipairs(cat.items) do
         if bagItems[it.id] then return it, bagItems[it.id] end
@@ -532,15 +535,65 @@ local function ShowTest()
     HideRowsFrom(n + 1)
 end
 
--- Step curves: map a 0-1 percentage to transparency 1 (show) or 0 (hide)
+------------------------------------------------------------------------
+-- Diagnostics: saved in the settings file (written on logout or /reload)
+-- so problems can be checked from outside the game. /mma status prints them.
+------------------------------------------------------------------------
+
+local diag -- db.diag, set in LoadSettings
+
+local function Diag(key, value)
+    if diag then diag[key] = value end
+end
+
+local function DiagError(msg)
+    if not diag then return end
+    diag.errors = diag.errors or {}
+    if #diag.errors < 10 then table.insert(diag.errors, date("%H:%M:%S") .. " " .. tostring(msg)) end
+end
+
+------------------------------------------------------------------------
+-- Step curves: map your mana percentage to transparency 1 (show) or 0 (hide).
+-- Depending on the client the curve is fed 0-1 or 0-100, so that is measured
+-- once out of combat, when mana is readable and the answer can be checked.
+------------------------------------------------------------------------
+
+local curveScale -- 1 or 100 once measured
+local lastMax    -- max mana from when it was last readable
+
+local function MeasureCurveScale(cur, max)
+    if curveScale or not CAN_CURVE or max <= 0 then return end
+    local frac = cur / max
+    if frac < 0.02 then return end -- at 0% both answers look the same
+    local okC, curve = pcall(C_CurveUtil.CreateCurve)
+    if not okC or not curve then Diag("selfTest", "CreateCurve failed") return end
+    curve:SetType(Enum.LuaCurveType.Linear)
+    curve:AddPoint(0, 0)
+    curve:AddPoint(100, 100)
+    local ok, v = pcall(UnitPowerPercent, "player", 0, false, curve)
+    if not ok then Diag("selfTest", "UnitPowerPercent failed: " .. tostring(v)) return end
+    if IsSecret(v) or type(v) ~= "number" then Diag("selfTest", "curve result hidden out of combat") return end
+    if math.abs(v - frac) < 0.02 then
+        curveScale = 1
+    elseif math.abs(v - frac * 100) < 2 then
+        curveScale = 100
+    else
+        Diag("selfTest", string.format("unexpected: curve gave %.3f at %.1f%% mana", v, frac * 100))
+        return
+    end
+    Diag("curveScale", curveScale)
+    Diag("selfTest", "ok")
+end
+
 local manaCurves, hpCurves = {}, {}
 
 local function CachedCurve(cache, key, cutoff, showBelow)
+    local scale = curveScale or 1
     local c = cache[key]
-    if c and c.cutoff == cutoff then return c.curve end
+    if c and c.cutoff == cutoff and c.scale == scale then return c.curve end
     local curve = C_CurveUtil.CreateCurve()
     curve:SetType(Enum.LuaCurveType.Step)
-    local x = math.min(cutoff + 0.0001, 1)
+    local x = math.min(cutoff + 0.0001, 1) * scale
     if showBelow then
         curve:AddPoint(0, 1)
         curve:AddPoint(x, 0)
@@ -548,21 +601,24 @@ local function CachedCurve(cache, key, cutoff, showBelow)
         curve:AddPoint(0, 0)
         curve:AddPoint(x, 1)
     end
-    cache[key] = { cutoff = cutoff, curve = curve }
+    cache[key] = { cutoff = cutoff, scale = scale, curve = curve }
     return curve
 end
 
 local hiddenWarned = false
-local function WarnHidden()
+local function WarnHidden(reason)
+    Diag("hiddenProblem", reason)
     if hiddenWarned then return end
     hiddenWarned = true
-    Print("the game is hiding your exact mana from addons and this client has no workaround, so alerts are paused while that lasts.")
+    Print("alerts are paused while the game hides your mana (" .. reason .. "). Type /mma status for details.")
 end
 
 -- Used while mana is hidden (combat). Each row is shown, and the game makes
 -- it visible or invisible depending on your real mana and health.
 local function UpdateHidden(max)
-    if not CAN_CURVE or IsSecret(max) or max <= 0 then WarnHidden() return 0 end
+    if IsSecret(max) then max = lastMax end -- max mana rarely changes mid-fight
+    if not CAN_CURVE then WarnHidden("this client has no curve API") return 0 end
+    if not max or max <= 0 then WarnHidden("max mana unknown, open the game out of combat first") return 0 end
     local n = 0
     for _, cat in ipairs(CATEGORIES) do
         local cs = db.cats[cat.key]
@@ -572,7 +628,7 @@ local function UpdateHidden(max)
                 local cutoff = (max - c.threshold) / max
                 local ok, manaAlpha = pcall(UnitPowerPercent, "player", 0, false,
                     CachedCurve(manaCurves, cat.key, cutoff, true))
-                if not ok then WarnHidden() return n end
+                if not ok then WarnHidden("UnitPowerPercent failed: " .. tostring(manaAlpha)) return n end
 
                 local hpAlpha = 1
                 local hpCut = HealthCutoff(c, cs)
@@ -594,6 +650,8 @@ local function UpdateHidden(max)
             end
         end
     end
+    Diag("lastHidden", string.format("%s: %d row(s) prepared, max mana %d, curve scale %s",
+        date("%H:%M:%S"), n, max, tostring(curveScale or "1 (not measured)")))
     return n
 end
 
@@ -603,6 +661,16 @@ local function Update()
 
     local n = 0
     local cur, max = PlayerMana()
+
+    -- While mana is readable, remember max mana and check how curves behave
+    if cur and max and not IsSecret(cur) and not IsSecret(max) and max > 0 then
+        lastMax = max
+        MeasureCurveScale(cur, max)
+    end
+    if UnitAffectingCombat("player") then
+        Diag("lastCombat", string.format("%s: mana %s", date("%H:%M:%S"),
+            (cur == nil and "not in use (form)") or (IsSecret(cur) and "hidden") or "readable"))
+    end
 
     if db.enabled and cur and max
         and not UnitIsDeadOrGhost("player")
@@ -654,6 +722,48 @@ end
 local function StartTest()
     testUntil = GetTime() + 4
     if db.sound then PlayAlertSound() end
+end
+
+-- /mma status: everything the addon currently sees, in chat
+local function ShowStatus()
+    if bagsDirty then ScanBags() end
+    local cur, max = PlayerMana()
+    local combat = UnitAffectingCombat("player")
+    local manaText
+    if cur == nil then manaText = "not in use (shapeshift form)"
+    elseif IsSecret(cur) or IsSecret(max) then manaText = "hidden by the game"
+    else manaText = string.format("%d / %d (missing %d)", cur, max, max - cur) end
+
+    Print(string.format("version %s - enabled %s - only in combat %s - in combat now %s",
+        diag and diag.version or "?", tostring(db.enabled), tostring(db.combatOnly), tostring(combat)))
+    Print("mana: " .. manaText .. " - max remembered: " .. tostring(lastMax or "not yet"))
+    Print(string.format("curve support %s - curve scale %s - self-test %s",
+        tostring(CAN_CURVE), tostring(curveScale or "not measured yet"), diag and diag.selfTest or "not run yet"))
+
+    local maxForCheck = (max and not IsSecret(max) and max > 0 and max) or lastMax or 1000
+    for _, cat in ipairs(CATEGORIES) do
+        local cs = db.cats[cat.key]
+        if CatAvailable(cat) then
+            local line
+            if not cs.enabled then
+                line = "turned off"
+            else
+                local c = Candidate(cat, cs, maxForCheck)
+                if not c then
+                    line = cat.items and "nothing in your bags" or "spell not learned"
+                else
+                    line = string.format("%s - alerts at %d missing - %s%s", c.name, c.threshold,
+                        c.cd > 0 and ("cooldown " .. FormatTime(c.cd)) or "ready",
+                        c.count and (" - " .. c.count .. " in bags") or "")
+                end
+            end
+            Print("  " .. cat.label .. ": " .. line)
+        end
+    end
+    if diag and diag.lastCombat then Print("last combat check: " .. diag.lastCombat) end
+    if diag and diag.lastHidden then Print("last hidden-mana update: " .. diag.lastHidden) end
+    if diag and diag.hiddenProblem then Print("problem: " .. diag.hiddenProblem) end
+    if diag and diag.errors then Print(#diag.errors .. " error(s) this session, first: " .. diag.errors[1]) end
 end
 
 ------------------------------------------------------------------------
@@ -927,6 +1037,15 @@ local function LoadSettings()
         db.cats[cat.key] = cs
     end
     db.mode = nil
+
+    -- Fresh diagnostics each session; saved to disk on logout or /reload
+    local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    db.diag = {
+        version = meta and meta(ADDON_NAME, "Version") or "?",
+        started = date("%Y-%m-%d %H:%M:%S"),
+        curveApi = CAN_CURVE,
+    }
+    diag = db.diag
 end
 
 ------------------------------------------------------------------------
@@ -973,9 +1092,12 @@ driver:SetScript("OnUpdate", function(self, elapsed)
     if acc < 0.1 then return end
     acc = 0
     local ok, err = pcall(Update)
-    if not ok and not errorShown then
-        errorShown = true
-        Print("|cffff4444error (shown once):|r " .. tostring(err))
+    if not ok then
+        DiagError(err)
+        if not errorShown then
+            errorShown = true
+            Print("|cffff4444error (shown once):|r " .. tostring(err))
+        end
     end
 end)
 
@@ -1002,6 +1124,8 @@ SlashCmdList["MAJORMANAALERT"] = function(msg)
         SetUnlocked(false)
     elseif cmd == "test" then
         StartTest()
+    elseif cmd == "status" then
+        ShowStatus()
     elseif cmd == "minimap" then
         db.minimap.hide = not db.minimap.hide
         UpdateMinimapButton()
@@ -1009,6 +1133,6 @@ SlashCmdList["MAJORMANAALERT"] = function(msg)
         Print("minimap button " .. (db.minimap.hide and "hidden" or "shown"))
     else
         Print("/mma - open settings")
-        Print("/mma on | off | test | unlock | lock | minimap")
+        Print("/mma on | off | test | unlock | lock | minimap | status")
     end
 end
